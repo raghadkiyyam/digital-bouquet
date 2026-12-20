@@ -19,11 +19,8 @@ A 3D bouquet of red and white lilies, closed lily buds and red roses, wrapped in
 | `A` | Turn the automatic camera on or off |
 
 ## URL options
-- `?to=Name` shows "for Name ♡" above the bouquet.
 - `?spacing=0.012` packs the points closer together for a finer look. The default is `0.016`.
 - `?seed=3` gives a different arrangement.
-
-Example: `index.html?to=Sarah`
 
 ## Changing it
 Everything is in `index.html`:

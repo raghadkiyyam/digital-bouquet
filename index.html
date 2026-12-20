@@ -11,25 +11,20 @@
   canvas:active { cursor: grabbing; }
   #hint { position: fixed; left: 0; right: 0; bottom: 16px; text-align: center; color: #8d8d99;
           font: 13px/1.4 system-ui, sans-serif; transition: opacity 1.5s; pointer-events: none; }
-  #msg  { position: fixed; left: 0; right: 0; top: 5%; text-align: center; color: #f6cfdc;
-          font: italic 30px Georgia, serif; opacity: 0; transition: opacity 2.5s; pointer-events: none;
-          text-shadow: 0 0 14px #c4587e; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="msg"></div>
 <div id="hint">drag to rotate · scroll / pinch to zoom · double-click to replay · A = auto camera</div>
 <script>
 /* ==========================================================================
    Digital bouquet: lilies + roses + paper wrap + bow + butterfly,
    every flower is a cloud of tiny square "stitches" generated from math.
-   URL options:  ?to=Name   ?spacing=0.016 (smaller = denser)   ?seed=7
+   URL options:  ?spacing=0.016 (smaller = denser)   ?seed=7
    ========================================================================== */
 
 const params  = new URLSearchParams(location.search);
 const SP      = Math.max(0.008, +(params.get('spacing') || 0.016)); // distance between points
-const TO      = params.get('to');
 let   seed    = +(params.get('seed') || 7);
 
 /* ---------- small math kit ---------- */
@@ -612,10 +607,9 @@ canvas.addEventListener('touchmove', e => {
 canvas.addEventListener('touchend', () => pinch = null);
 canvas.addEventListener('dblclick', replay);
 addEventListener('keydown', e => { if (e.key === 'a' || e.key === 'A') auto = !auto; if (e.key === 'r' || e.key === 'R') replay(); });
-function replay() { T0 = performance.now(); auto = true; userYaw = userPitch = 0; userZoom = 1; msg.style.opacity = 0; }
+function replay() { T0 = performance.now(); auto = true; userYaw = userPitch = 0; userZoom = 1; }
 
-const msg = document.getElementById('msg'), hint = document.getElementById('hint');
-if (TO) msg.textContent = 'for ' + TO + ' \u2661';
+const hint = document.getElementById('hint');
 setTimeout(() => hint.style.opacity = 0, 6000);
 
 function resize() {
@@ -646,8 +640,6 @@ function frameLoop(now) {
   const ty    = cam.ty + 1.25 * k;
   const eye = [Math.sin(yaw) * Math.cos(pitch) * dist, ty + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist];
   const VP = mul(perspective(FOV, asp, 0.05, 60), lookAt(eye, [0, ty, 0], [0, 1, 0]));
-
-  if (TO && t > 7) msg.style.opacity = 1;
 
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.uniformMatrix4fv(U.uVP, false, VP);

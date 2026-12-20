@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digital Bouquet</title>
+<meta name="claude:search" content="A 3D bouquet of red and white lilies, closed lily buds and red roses in cream paper with a red ribbon, drawn entirely from tiny square points with WebGL. It assembles itself from a stream of glittering dust while a blue butterfly flies around it, and the camera slowly zooms into the blooms. Drag to rotate, scroll to zoom, double-click to replay. A digital flower gift, like a code-art point-cloud bouquet.">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #hint { position: fixed; left: 0; right: 0; bottom: 16px; text-align: center; color: #8d8d99;
+          font: 13px/1.4 system-ui, sans-serif; transition: opacity 1.5s; pointer-events: none; }
+  #msg  { position: fixed; left: 0; right: 0; top: 5%; text-align: center; color: #f6cfdc;
+          font: italic 30px Georgia, serif; opacity: 0; transition: opacity 2.5s; pointer-events: none;
+          text-shadow: 0 0 14px #c4587e; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="msg"></div>
+<div id="hint">drag to rotate · scroll / pinch to zoom · double-click to replay · A = auto camera</div>
+<script>
+/* ==========================================================================
+   Digital bouquet: lilies + roses + paper wrap + bow + butterfly,
+   every flower is a cloud of tiny square "stitches" generated from math.
+   URL options:  ?to=Name   ?spacing=0.016 (smaller = denser)   ?seed=7
+   ========================================================================== */
+
+const params  = new URLSearchParams(location.search);
+const SP      = Math.max(0.008, +(params.get('spacing') || 0.016)); // distance between points
+const TO      = params.get('to');
+let   seed    = +(params.get('seed') || 7);
+
+/* ---------- small math kit ---------- */
+function rand() {                       // seeded RNG (mulberry32)
+  seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+  let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+}
+const gauss  = () => (rand() + rand() + rand() - 1.5) / 0.75;
+const TAU = Math.PI * 2, GOLDEN = Math.PI * (3 - Math.sqrt(5)), DEG = Math.PI / 180;
+const clamp  = (x, a, b) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const mix    = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm   = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross  = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/* local frame around an axis: [e1, e2, axis] */
+function frame(axis, spin) {
+  const ax = norm(axis);
+  const helper = Math.abs(ax[1]) < 0.95 ? [0, 1, 0] : [1, 0, 0];
+  const e1 = norm(cross(helper, ax)), e2 = cross(ax, e1);
+  const c = Math.cos(spin), s = Math.sin(spin);
+  return [
+    [e1[0] * c + e2[0] * s, e1[1] * c + e2[1] * s, e1[2] * c + e2[2] * s],
+    [e2[0] * c - e1[0] * s, e2[1] * c - e1[1] * s, e2[2] * c - e1[2] * s],
+    ax,
+  ];
+}
+const toWorld = (F, o, a, b, c) => [
+  o[0] + F[0][0] * a + F[1][0] * b + F[2][0] * c,
+  o[1] + F[0][1] * a + F[1][1] * b + F[2][1] * c,
+  o[2] + F[0][2] * a + F[1][2] * b + F[2][2] * c,
+];
+const dirWorld = (F, a, b, c) => toWorld(F, [0, 0, 0], a, b, c);
+
+/* ---------- point storage ---------- */
+const POS = [], COL = [], NRM = [], RND = [];
+function put(p, c, n) {
+  POS.push(p[0], p[1], p[2]);
+  COL.push(c[0], c[1], c[2]);
+  NRM.push(n[0], n[1], n[2]);
+  RND.push(rand());
+}
+
+/* ==========================================================================
+   ROSE: 17 petals arranged by the golden angle. Inner petals are small and
+   upright (the bud), outer ones lean open and curl their lips outward.
+   ========================================================================== */
+function rose(o, axis, size, pal, spin) {
+  const F = frame(axis, spin), PETALS = 17;
+  for (let k = 0; k < PETALS; k++) {
+    const q     = k / (PETALS - 1);                 // 0 = centre, 1 = outermost
+    const reach = size * (0.34 + 0.72 * q);
+    const span  = 2.5 - 1.2 * q;                    // angular width of petal
+    const lean  = (4 + 74 * Math.pow(q, 1.25)) * DEG;
+    const base  = k * GOLDEN;
+    const drop  = -0.18 * size * q;
+    const ns = Math.max(6, Math.ceil(reach * 1.2 / SP));
+    const nu = Math.max(6, Math.ceil(span * reach * 0.75 / SP));
+    for (let i = 0; i < ns; i++) {
+      const s0 = i / (ns - 1);
+      for (let j = 0; j < nu; j++) {
+        const u  = -1 + 2 * j / (nu - 1);
+        const s  = s0 * (1 - 0.22 * u * u);         // rounded petal tip
+        const w  = 0.5 + 0.5 * Math.sqrt(s);        // petal narrows at its base
+        const a  = base + u * span * 0.5 * w;
+        const curl = q * smooth(0.55, 1, s);
+        const ln = lean + curl * 1.1;
+        const rr = 0.015 * size + reach * s * Math.sin(lean) + reach * 0.28 * curl;
+        const hh = drop + reach * s * Math.cos(lean) * (1 - 0.12 * q)
+                 - reach * 0.2 * curl * curl - 0.05 * reach * u * u * s;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const p  = toWorld(F, o, ca * rr, sa * rr, hh);
+        const n  = dirWorld(F, -ca * Math.cos(ln), -sa * Math.cos(ln), Math.sin(ln));
+        let c = mix(pal[0], pal[1], clamp(0.2 + 0.45 * s + 0.35 * q, 0, 1));
+        const edge = smooth(0.82, 1, s) * 0.16;
+        const depth = 0.55 + 0.45 * Math.min(1, q * 1.6 + s * 0.4);
+        c = [(c[0] + edge) * depth, (c[1] + edge) * depth, (c[2] + edge) * depth];
+        put(p, c, n);
+      }
+    }
+  }
+}
+
+/* ==========================================================================
+   LILY: 6 pointed tepals that arc up then sweep back, plus 6 stamens and a
+   pistil. Colours come from a palette:
+     main = most of the petal, mid = stripe down the middle, edge = petal rims,
+     throat = colour at the heart, spot/spots = freckles and how many,
+     filament / pistil / anther = the stamen colours.
+   ========================================================================== */
+const RED_LILY = {        // deep crimson with coral rims and dark freckles
+  main: [0.88, 0.12, 0.19], mid: [0.58, 0.02, 0.08], edge: [0.97, 0.36, 0.36],
+  throat: [0.96, 0.72, 0.28], spot: [0.3, 0.0, 0.04], spots: 0.08,
+  filament: [0.78, 0.22, 0.2], pistil: [0.62, 0.42, 0.22], stigma: [[0.45, 0.1, 0.08], [0.6, 0.16, 0.1]],
+  anther: [[0.32, 0.08, 0.04], [0.55, 0.18, 0.06]],
+};
+const WHITE_LILY = {      // pure white, a soft green-gold heart, no freckles
+  main: [0.97, 0.96, 0.93], mid: [0.9, 0.92, 0.8], edge: [1.0, 1.0, 0.99],
+  throat: [0.93, 0.85, 0.45], spot: [0.95, 0.9, 0.85], spots: 0,
+  filament: [0.78, 0.86, 0.62], pistil: [0.7, 0.8, 0.5], stigma: [[0.45, 0.58, 0.25], [0.6, 0.72, 0.32]],
+  anther: [[0.72, 0.32, 0.06], [0.92, 0.52, 0.12]],
+};
+function blob(center, axisDir, len, rad, colA, colB) {   // little ellipsoid
+  const F = frame(axisDir, 0);
+  const n = Math.max(16, Math.ceil(TAU * rad * len * 2.2 / (SP * SP)));
+  for (let i = 0; i < n; i++) {
+    const z = 1 - 2 * (i + 0.5) / n, r = Math.sqrt(1 - z * z), ph = i * GOLDEN;
+    const nn = dirWorld(F, Math.cos(ph) * r, Math.sin(ph) * r, z);
+    put(toWorld(F, center, Math.cos(ph) * r * rad, Math.sin(ph) * r * rad, z * len),
+        mix(colA, colB, rand()), nn);
+  }
+}
+function lily(o, axis, len, spin, pal = RED_LILY) {
+  const F = frame(axis, spin);
+  for (let i = 0; i < 6; i++) {
+    const outer = i % 2 === 0;
+    const a     = i * Math.PI / 3 + (rand() - 0.5) * 0.15;
+    const plen  = len * (outer ? 1 : 0.94) * (0.92 + rand() * 0.12);
+    const hw    = len * (outer ? 0.15 : 0.2);
+    const R = [Math.cos(a), Math.sin(a)], T = [-Math.sin(a), Math.cos(a)];
+    const ns = Math.ceil(plen / SP * 1.1), ds = plen / ns;
+    const el0 = 58 + rand() * 10, el1 = -60 - rand() * 30;   // elevation along petal
+    let r = 0.02 * len, h = 0;
+    for (let k = 0; k <= ns; k++) {
+      const s  = k / ns;
+      const el = (el0 + (el1 - el0) * Math.pow(s, 1.5)) * DEG;
+      if (k > 0) { r += ds * Math.cos(el); h += ds * Math.sin(el); }
+      const halfw = hw * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.7)), 0.85) + 0.004;
+      const nu = Math.max(2, Math.ceil(2 * halfw / SP) + 1);
+      const nr = -Math.sin(el), nh = Math.cos(el);           // petal normal
+      for (let j = 0; j < nu; j++) {
+        const u = -1 + 2 * j / (nu - 1), au = Math.abs(u);
+        const lat  = u * halfw;
+        const lift = 0.45 * halfw * u * u + 0.025 * len * au * au * au * Math.sin(s * 22 + i * 1.7);
+        const rr = r + nr * lift, hh = h + nh * lift;
+        const p = toWorld(F, o, R[0] * rr + T[0] * lat, R[1] * rr + T[1] * lat, hh);
+        const n = dirWorld(F, R[0] * nr, R[1] * nr, nh);
+        let c = mix(pal.mid, pal.main, smooth(0.05, 0.45, au));
+        c = mix(c, pal.edge, smooth(0.62, 0.92, au) * (0.6 + 0.4 * smooth(0.2, 0.6, s)));
+        c = mix(c, pal.edge, smooth(0.85, 1, s) * 0.5);
+        c = mix(c, pal.throat, 1 - smooth(0.04, 0.2, s));
+        if (s > 0.1 && s < 0.62 && au < 0.72 && rand() < pal.spots * (1 - s)) c = pal.spot;
+        put(p, c, n);
+      }
+    }
+  }
+  // stamens (6) + pistil (1)
+  for (let i = 0; i < 7; i++) {
+    const pistil = i === 6;
+    const a  = i * Math.PI / 3 + Math.PI / 6;
+    const R  = [Math.cos(a), Math.sin(a)];
+    const sl = len * (pistil ? 0.6 : 0.55) * (0.9 + rand() * 0.2);
+    const ns = Math.ceil(sl / SP * 1.4), ds = sl / ns;
+    const col = pistil ? pal.pistil : pal.filament;
+    let r = 0, h = 0.02 * len, el = 0;
+    for (let k = 0; k <= ns; k++) {
+      const s = k / ns;
+      el = (pistil ? 82 - 22 * s : 76 - 48 * s) * DEG;
+      r += ds * Math.cos(el) * (pistil ? 0.4 : 1); h += ds * Math.sin(el);
+      put(toWorld(F, o, R[0] * r, R[1] * r, h), col, dirWorld(F, R[0], R[1], 0));
+    }
+    const tip = toWorld(F, o, R[0] * r, R[1] * r, h);
+    if (pistil) blob(tip, axis, 0.03 * len, 0.03 * len, pal.stigma[0], pal.stigma[1]);
+    else        blob(tip, dirWorld(F, -R[1], R[0], 0), 0.085 * len, 0.024 * len,
+                     pal.anther[0], pal.anther[1]);
+  }
+}
+
+/* ---------- leaf: a green blade that droops ---------- */
+function leaf(o, dir, len, width, spin) {
+  const F = frame(dir, spin);
+  const ns = Math.ceil(len / SP);
+  for (let k = 0; k <= ns; k++) {
+    const s = k / ns;
+    const halfw = width * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.8)), 0.9) + 0.003;
+    const nu = Math.max(2, Math.ceil(2 * halfw / SP) + 1);
+    for (let j = 0; j < nu; j++) {
+      const u = -1 + 2 * j / (nu - 1);
+      const p = toWorld(F, o, -0.35 * len * s * s + 0.3 * halfw * u * u, u * halfw, s * len);
+      const c = mix([0.07, 0.22, 0.08], [0.2, 0.42, 0.16], (1 - Math.abs(u)) * 0.6 + 0.4 * rand());
+      put(p, c, F[0]);
+    }
+  }
+}
+
+/* ---------- closed lily bud: a teardrop of 3 folded petals,
+              green at the base blushing to red at the tip, on a green stem ---------- */
+function lilyBud(o, dir, len, rmax, spin) {
+  const F = frame(dir, spin);
+  const GREEN = [0.3, 0.48, 0.18], RED = [0.74, 0.08, 0.12], TIP = [0.48, 0.03, 0.07];
+  // stem: runs back from the bud into the bouquet
+  const stemLen = 0.32, nStem = Math.ceil(stemLen / SP * 1.4);
+  for (let k = 0; k <= nStem; k++) {
+    const s = k / nStem;
+    for (const off of [-0.5, 0.5]) {
+      put(toWorld(F, o, off * SP * 0.9, 0, -s * stemLen),
+          mix([0.18, 0.34, 0.12], [0.28, 0.45, 0.17], rand()), F[0]);
+    }
+  }
+  // bud body
+  const ns = Math.ceil(len / SP * 1.2);
+  for (let k = 0; k <= ns; k++) {
+    const s = k / ns;
+    const r0 = rmax * Math.pow(Math.sin(Math.PI * Math.pow(s, 0.7)), 0.75) + 0.004;
+    const nt = Math.max(6, Math.ceil(TAU * r0 / SP));
+    for (let j = 0; j < nt; j++) {
+      const th = j / nt * TAU + 0.4 * s;                 // petals twist slightly
+      const ridge = Math.cos(3 * th);                     // three folded petals
+      const r = r0 * (0.93 + 0.07 * ridge);
+      const ct = Math.cos(th), st = Math.sin(th);
+      let c = mix(GREEN, RED, smooth(0.22, 0.68, s));
+      c = mix(c, TIP, smooth(0.85, 1, s) * 0.6);
+      if (ridge < -0.75) c = mix(c, GREEN, 0.45 * (1 - smooth(0.5, 0.9, s))) .map(x => x * 0.85); // seams
+      else c = c.map(x => x * (0.92 + 0.12 * ridge));
+      put(toWorld(F, o, ct * r, st * r, s * len), c, dirWorld(F, ct, st, 0.25));
+    }
+  }
+}
+
+/* ==========================================================================
+   THE BOUQUET
+   ========================================================================== */
+const DOME = [0, 0.62, 0];
+
+// 1. dark green "foliage" dome that fills the gaps between flowers
+(function fill() {
+  const R = 1.12, maxP = 88 * DEG;
+  const n = Math.ceil(TAU * R * R * (1 - Math.cos(maxP)) / (SP * SP) * 0.7);
+  for (let i = 0; i < n; i++) {
+    const z = 1 - (i + 0.5) / n * (1 - Math.cos(maxP));
+    const th = Math.acos(z), ph = i * GOLDEN;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    put([DOME[0] + d[0] * R, DOME[1] + d[1] * R, DOME[2] + d[2] * R],
+        mix([0.05, 0.13, 0.06], [0.13, 0.27, 0.11], rand()), d);
+  }
+})();
+
+// 2. flowers spread over the dome with a Fibonacci pattern
+const ROSE_PALETTES = [   // [colour deep inside, colour at the petal edges]
+  [[0.30, 0.01, 0.04], [0.84, 0.10, 0.16]],   // crimson (same as the red lilies)
+  [[0.24, 0.00, 0.03], [0.72, 0.05, 0.11]],   // deep red
+  [[0.34, 0.02, 0.05], [0.90, 0.17, 0.20]],   // bright red
+];
+(function flowers() {
+  // Evenly spaced directions over the dome (Fibonacci cap)
+  const capDirs = (n, maxP, offset) => Array.from({ length: n }, (_, i) => {
+    const z = 1 - (i + 0.5) / n * (1 - Math.cos(maxP));
+    const th = Math.acos(z), ph = i * GOLDEN + offset;
+    return [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+  });
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // "Farthest point" picking: each new pick is the candidate furthest from
+  // everything already picked, so the chosen set is spread evenly, never clumped.
+  function spreadPick(cands, count, taken, allowed = () => true) {
+    const picks = [], minD = cands.map(c => Math.min(9, ...taken.map(t => 1 - dot(c, t))));
+    for (let k = 0; k < count; k++) {
+      let best = -1;
+      for (let i = 0; i < cands.length; i++)
+        if (minD[i] >= 0 && allowed(cands[i]) && (best < 0 || minD[i] > minD[best])) best = i;
+      if (best < 0) break;
+      picks.push(best);
+      const b = cands[best]; minD[best] = -1;
+      for (let i = 0; i < cands.length; i++) if (minD[i] >= 0) minD[i] = Math.min(minD[i], 1 - dot(cands[i], b));
+    }
+    return picks;
+  }
+
+  // How many of each flower. Red lilies sit on their own even lattice;
+  // white lilies fill the biggest gaps between them; red roses fill what is left.
+  const RED = 14, WHITE = 12, ROSES = 20;
+  const gapCands  = capDirs(300, 86 * DEG, 0.9);
+  const lilyDirs  = capDirs(RED, 82 * DEG, 0.4);
+  const whiteDirs = spreadPick(gapCands, WHITE, lilyDirs).map(i => gapCands[i]);
+  const roseDirs  = spreadPick(gapCands, ROSES, [...lilyDirs, ...whiteDirs]).map(i => gapCands[i]);
+  const placements = [...lilyDirs.map(d => [d, 'red']), ...whiteDirs.map(d => [d, 'white']),
+                      ...roseDirs.map(d => [d, 'rose'])];
+
+  for (const [d, kind] of placements) {
+    const axis = norm([d[0] + gauss() * 0.03, d[1], d[2] + gauss() * 0.03]);
+    const spin = rand() * TAU;
+    const at = k => [DOME[0] + axis[0] * k, DOME[1] + axis[1] * k, DOME[2] + axis[2] * k];
+    if (kind === 'red')        lily(at(1.22), axis, 0.56 + rand() * 0.08, spin, RED_LILY);
+    else if (kind === 'white') lily(at(1.23), axis, 0.58 + rand() * 0.08, spin, WHITE_LILY);
+    else {
+      const pal = ROSE_PALETTES[Math.floor(rand() * ROSE_PALETTES.length)];
+      rose(at(1.2), axis, 0.29 + rand() * 0.06, pal, spin);
+    }
+  }
+  // leaves peeking out around the rim
+  for (let i = 0; i < 10; i++) {
+    const ph = i / 10 * TAU + rand() * 0.3, th = (86 + rand() * 12) * DEG;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    leaf([DOME[0] + d[0] * 1.0, DOME[1] + d[1] * 1.0, DOME[2] + d[2] * 1.0], d,
+         0.5 + rand() * 0.2, 0.09 + rand() * 0.03, rand() * TAU);
+  }
+  // closed lily buds: placed in the gaps furthest from the open lilies (and from each other)
+  const BUDS = 10;
+  const budCands = capDirs(160, 72 * DEG, 1.1);
+  const budPicks = spreadPick(budCands, BUDS, lilyDirs);
+  for (let i = 0; i < budPicks.length; i++) {
+    const axis = budCands[budPicks[i]];
+    const dir  = norm([axis[0] + gauss() * 0.12, axis[1] + 0.55, axis[2] + gauss() * 0.12]);
+    const big  = i % 2 === 0;
+    lilyBud([DOME[0] + axis[0] * 1.32, DOME[1] + axis[1] * 1.32, DOME[2] + axis[2] * 1.32], dir,
+            big ? 0.44 + rand() * 0.08 : 0.3 + rand() * 0.06,
+            big ? 0.075 : 0.055, rand() * TAU);
+  }
+})();
+
+// 3. wrapping paper: two layers of overlapping pointed sheets forming a cone
+(function wrap() {
+  const yBot = -1.2;
+  for (let layer = 0; layer < 2; layer++) {
+    const sheets = layer ? 7 : 8;
+    const peak   = layer ? 0.62 : 0.74;
+    const grow   = 1 + 0.05 * layer;
+    const paper  = layer ? [0.86, 0.80, 0.67] : [0.94, 0.89, 0.78];
+    for (let k = 0; k < sheets; k++) {
+      const c0 = k * TAU / sheets + layer * 0.4, half = Math.PI / sheets * 1.25;
+      const rows = Math.ceil((peak - yBot) * 1.15 / SP);
+      for (let i = 0; i <= rows; i++) {
+        const v = i / rows;
+        const y = yBot + (peak - yBot) * v;
+        const rad = (0.2 + 1.45 * Math.pow(v, 1.15) + 0.2 * smooth(0.75, 1, v)) * grow;
+        const nu = Math.max(3, Math.ceil(2 * half * rad / SP));
+        for (let j = 0; j <= nu; j++) {
+          const u = -1 + 2 * j / nu;
+          if (v > 1 - 0.3 * Math.abs(u)) continue;          // pointed top edge
+          const a = c0 + u * half;
+          const r = rad * (1 + 0.035 * (1 - u * u));         // slight pleat bulge
+          const shade = (1 - 0.18 * smooth(0.8, 1, Math.abs(u))) * (0.85 + 0.15 * v);
+          put([Math.cos(a) * r, y, Math.sin(a) * r],
+              [paper[0] * shade, paper[1] * shade, paper[2] * shade],
+              [Math.cos(a), 0.3, Math.sin(a)]);
+        }
+      }
+    }
+  }
+  // ruffled pouch below the ribbon
+  const rows = Math.ceil(0.7 / SP);
+  for (let i = 0; i <= rows; i++) {
+    const v = i / rows, y = -1.3 - 0.7 * v;
+    const base = 0.22 + 0.26 * Math.pow(v, 0.8);
+    const nu = Math.ceil(TAU * base / SP);
+    for (let j = 0; j < nu; j++) {
+      const a = j / nu * TAU, r = base + 0.05 * v * Math.sin(a * 9);
+      const sh = 0.8 + 0.2 * Math.sin(a * 9);
+      put([Math.cos(a) * r, y, Math.sin(a) * r], [0.9 * sh, 0.84 * sh, 0.71 * sh],
+          [Math.cos(a), -0.2, Math.sin(a)]);
+    }
+  }
+})();
+
+// 4. ribbon band + bow (front side, facing +z)
+(function bow() {
+  const RIBBON = [0.82, 0.1, 0.16];            // red ribbon (matches the red lilies)
+  const rows = Math.ceil(0.14 / SP);
+  for (let i = 0; i <= rows; i++) {                          // band
+    const y = -1.33 + 0.14 * i / rows, r = 0.235;
+    const nu = Math.ceil(TAU * r / SP);
+    for (let j = 0; j < nu; j++) {
+      const a = j / nu * TAU;
+      put([Math.cos(a) * r, y, Math.sin(a) * r], RIBBON, [Math.cos(a), 0, Math.sin(a)]);
+    }
+  }
+  const knot = [0, -1.26, 0.27];
+  for (const sx of [-1, 1]) {
+    const tilt = 22 * DEG * sx;
+    const nPhi = Math.ceil(0.9 / SP), nW = Math.ceil(0.07 / SP);
+    for (let i = 0; i < nPhi; i++) {                          // loop
+      const f = i / nPhi * TAU;
+      const lx = sx * 0.17 * (1 - Math.cos(f)), ly = 0.075 * Math.sin(f);
+      const x = lx * Math.cos(tilt) - ly * Math.sin(tilt), y = lx * Math.sin(tilt) + ly * Math.cos(tilt);
+      for (let j = 0; j <= nW; j++) {
+        const w = -0.035 + 0.07 * j / nW;
+        const sh = 0.8 + 0.2 * Math.cos(f);
+        put([knot[0] + x, knot[1] + y, knot[2] + w + 0.03 * Math.sin(f)],
+            [RIBBON[0] * sh, RIBBON[1] * sh, RIBBON[2] * sh], [0, Math.cos(f), 0.5]);
+      }
+    }
+    const nT = Math.ceil(0.36 / SP), nU = Math.ceil(0.06 / SP);
+    for (let i = 0; i <= nT; i++) {                           // tail with V-cut
+      const s = i / nT;
+      for (let j = 0; j <= nU; j++) {
+        const u = -1 + 2 * j / nU;
+        if (s > 1 - 0.18 * (1 - Math.abs(u))) continue;
+        put([knot[0] + sx * (0.13 * s + 0.03 * u), knot[1] - 0.34 * s, knot[2] + 0.02 + 0.04 * s],
+            mix(RIBBON, [0.55, 0.04, 0.09], s * 0.5), [0, 0.2, 1]);
+      }
+    }
+  }
+  blob(knot, [0, 0, 1], 0.045, 0.05, [0.55, 0.04, 0.09], RIBBON);
+})();
+
+/* ---------- build order + start positions for the "assemble" intro ---------- */
+const COUNT = POS.length / 3;
+const START = new Float32Array(COUNT * 3), MISC = new Float32Array(COUNT * 2);
+{
+  let yMin = Infinity, yMax = -Infinity;
+  for (let i = 0; i < COUNT; i++) { const y = POS[i * 3 + 1]; if (y < yMin) yMin = y; if (y > yMax) yMax = y; }
+  for (let i = 0; i < COUNT; i++) {
+    const yN = (POS[i * 3 + 1] - yMin) / (yMax - yMin);
+    const delay = 0.8 + 4.6 * yN + 0.6 * RND[i];
+    const s = rand(), spread = 0.15 + 0.55 * (1 - s);         // swirling stream from the left
+    START[i * 3]     = -7 + 7 * s + gauss() * spread;
+    START[i * 3 + 1] = -0.4 + 1.1 * s + 0.8 * Math.sin(s * 4) + gauss() * spread;
+    START[i * 3 + 2] = 1.3 * Math.sin(s * Math.PI) + gauss() * spread;
+    MISC[i * 2] = RND[i]; MISC[i * 2 + 1] = delay;
+  }
+}
+
+/* ---------- butterfly (local space: x = span, y = forward, z = up) ---------- */
+const BF = { pos: [], col: [], nrm: [], misc: [] };
+(function butterfly() {
+  const st = SP * 0.5;
+  const wings = [ // [cx, cy, rx, ry, rotation]
+    [0.105, 0.035, 0.11, 0.068, 25 * DEG],
+    [0.075, -0.06, 0.078, 0.062, -20 * DEG],
+  ];
+  for (let x = st; x < 0.23; x += st) for (let y = -0.13; y < 0.15; y += st) {
+    let d = 9;
+    for (const [cx, cy, rx, ry, ro] of wings) {
+      const dx = x - cx, dy = y - cy;
+      const lx = dx * Math.cos(ro) + dy * Math.sin(ro), ly = -dx * Math.sin(ro) + dy * Math.cos(ro);
+      d = Math.min(d, Math.hypot(lx / rx, ly / ry));
+    }
+    if (d > 1) continue;
+    let c = mix([0.04, 0.18, 0.72], [0.28, 0.68, 1.0], smooth(0.02, 0.16, x) * (1 - d * 0.4));
+    if (d > 0.84) c = rand() < 0.12 ? [0.95, 0.95, 1] : [0.02, 0.02, 0.06];
+    for (const sx of [-1, 1]) {
+      BF.pos.push(x * sx, y, 0); BF.col.push(...c); BF.nrm.push(0, 0, 1); BF.misc.push(rand(), -99);
+    }
+  }
+  for (let y = -0.08; y < 0.07; y += st * 0.7) for (const dx of [-st / 2, st / 2]) {
+    BF.pos.push(dx, y, 0.004); BF.col.push(0.06, 0.06, 0.09); BF.nrm.push(0, 0, 1); BF.misc.push(0, -99);
+  }
+  for (let s = 0; s < 1; s += 0.08) for (const sx of [-1, 1]) {
+    BF.pos.push(sx * 0.04 * s, 0.07 + 0.07 * s, 0.01 * s); BF.col.push(0.06, 0.06, 0.09);
+    BF.nrm.push(0, 0, 1); BF.misc.push(0, -99);
+  }
+})();
+
+/* ==========================================================================
+   WEBGL
+   ========================================================================== */
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl', { antialias: false });
+if (!gl) document.body.innerHTML = '<p style="color:#ccc;font:16px sans-serif;padding:2em">WebGL is not available in this browser.</p>';
+
+const VS = `
+attribute vec3 aPos, aStart, aCol, aNrm; attribute vec2 aMisc;
+uniform mat4 uVP, uModel; uniform float uT, uSize, uH, uFlap, uBfly;
+varying vec3 vCol; varying float vSpark;
+void main(){
+  float rnd = aMisc.x, delay = aMisc.y, arrive = 1.0, visible = 1.0;
+  vec3 p = aPos, n = aNrm;
+  if (uBfly > 0.5) {                         // flap wings around the body axis
+    float a = uFlap;
+    p = vec3(p.x * cos(a), p.y, abs(p.x) * sin(a) + p.z);
+    n = vec3(-sign(p.x) * sin(a), 0.0, cos(a));
+  } else {                                   // fly in from the particle stream
+    float t = clamp((uT - delay) / 1.8, 0.0, 1.0);
+    arrive = t;
+    float e = 1.0 - pow(1.0 - t, 3.0);
+    vec3 st = aStart + vec3(0.55, 0.06, 0.0) * min(uT - delay, 0.0);
+    vec3 sw = vec3(sin(uT*1.7 + rnd*31.0), cos(uT*1.3 + rnd*17.0), sin(uT*1.1 + rnd*23.0)) * 0.25;
+    p = mix(st, aPos, e) + sw * (1.0 - e);
+    visible = step(delay - 2.6, uT);
+  }
+  gl_Position = uVP * uModel * vec4(p, 1.0);
+  vec3 wn = normalize((uModel * vec4(n, 0.0)).xyz);
+  float d = abs(dot(wn, normalize(vec3(0.35, 0.85, 0.55))));
+  vec3 lit = aCol * (0.38 + 0.72 * d) * (0.93 + 0.14 * rnd);
+  vec3 dust = vec3(0.75, 0.86, 1.0) * (0.45 + 0.55 * sin(uT * 6.0 + rnd * 50.0));
+  vCol = mix(dust, lit, smoothstep(0.55, 1.0, arrive));
+  vSpark = rnd > 0.988 ? 0.5 + 0.5 * sin(uT * 3.0 + rnd * 400.0) : 0.0;
+  float sz = uSize * uH / gl_Position.w * mix(0.6, 1.0, arrive);
+  gl_PointSize = clamp(sz, 1.0, 48.0);
+  if (visible < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+const FS = `
+precision mediump float;
+varying vec3 vCol; varying float vSpark;
+void main(){
+  vec2 c = abs(gl_PointCoord - 0.5);
+  float edge = max(c.x, c.y);                       // square "stitch" with a darker rim
+  vec3 col = vCol * mix(1.0, 0.68, smoothstep(0.28, 0.5, edge));
+  gl_FragColor = vec4(col + vSpark * 0.65, 1.0);
+}`;
+function shader(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const U = {}; for (const n of ['uVP', 'uModel', 'uT', 'uSize', 'uH', 'uFlap', 'uBfly']) U[n] = gl.getUniformLocation(prog, n);
+const A = {}; for (const n of ['aPos', 'aStart', 'aCol', 'aNrm', 'aMisc']) A[n] = gl.getAttribLocation(prog, n);
+
+function makeMesh(arrs, count) {
+  const m = { count, bufs: {} };
+  for (const k in arrs) {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, arrs[k] instanceof Float32Array ? arrs[k] : new Float32Array(arrs[k]), gl.STATIC_DRAW);
+    m.bufs[k] = b;
+  }
+  return m;
+}
+function drawMesh(m) {
+  for (const k in A) {
+    if (A[k] < 0) continue;
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.bufs[k]);
+    gl.enableVertexAttribArray(A[k]);
+    gl.vertexAttribPointer(A[k], k === 'aMisc' ? 2 : 3, gl.FLOAT, false, 0, 0);
+  }
+  gl.drawArrays(gl.POINTS, 0, m.count);
+}
+const bouquet = makeMesh({ aPos: POS, aStart: START, aCol: COL, aNrm: NRM, aMisc: MISC }, COUNT);
+const bfCount = BF.pos.length / 3;
+const bfly = makeMesh({ aPos: BF.pos, aStart: BF.pos, aCol: BF.col, aNrm: BF.nrm, aMisc: BF.misc }, bfCount);
+
+/* ---------- matrices ---------- */
+function perspective(fov, asp, n, f) {
+  const t = 1 / Math.tan(fov / 2);
+  return [t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0];
+}
+function lookAt(e, c, up) {
+  const z = norm([e[0] - c[0], e[1] - c[1], e[2] - c[2]]), x = norm(cross(up, z)), y = cross(z, x);
+  return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+          -(x[0] * e[0] + x[1] * e[1] + x[2] * e[2]), -(y[0] * e[0] + y[1] * e[1] + y[2] * e[2]),
+          -(z[0] * e[0] + z[1] * e[1] + z[2] * e[2]), 1];
+}
+function mul(a, b) {
+  const o = new Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s;
+  }
+  return o;
+}
+const IDENT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+/* ---------- butterfly flight path ---------- */
+function orbit(t) { const w = 0.33; return [1.9 * Math.cos(w * t), 2.45 + 0.28 * Math.sin(1.7 * w * t), 1.15 * Math.sin(w * t)]; }
+function bflyPos(t) {
+  if (t >= 6) return orbit(t);
+  const e = smooth(0, 6, t), o = orbit(6);
+  return [-6.5 + (o[0] + 6.5) * e, 0.2 + (o[1] - 0.2) * e + 0.25 * Math.sin(t * 2.2), 1.0 + (o[2] - 1.0) * e];
+}
+function bflyModel(t) {
+  const p = bflyPos(t), q = bflyPos(t + 0.05);
+  const fwd = norm([q[0] - p[0], q[1] - p[1], q[2] - p[2]]);
+  const x = norm(cross(fwd, [0, 1, 0])), z = cross(x, fwd), S = 1.8;
+  return [x[0] * S, x[1] * S, x[2] * S, 0, fwd[0] * S, fwd[1] * S, fwd[2] * S, 0,
+          z[0] * S, z[1] * S, z[2] * S, 0, p[0], p[1], p[2], 1];
+}
+
+/* ---------- camera + interaction ---------- */
+const cam = { yaw: 0, pitch: 0.12, dist: 7.4, ty: 0.15 };
+let userYaw = 0, userPitch = 0, userZoom = 1, auto = true, T0 = performance.now();
+let drag = null, pinch = null;
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!drag || pinch) return;
+  userYaw += (e.clientX - drag.x) * 0.006;
+  userPitch = clamp(userPitch + (e.clientY - drag.y) * 0.004, -0.6, 1.1);
+  drag = { x: e.clientX, y: e.clientY }; auto = false;
+});
+canvas.addEventListener('pointerup', () => drag = null);
+canvas.addEventListener('wheel', e => { e.preventDefault(); userZoom = clamp(userZoom * Math.exp(e.deltaY * 0.001), 0.3, 1.6); auto = false; }, { passive: false });
+canvas.addEventListener('touchstart', e => { if (e.touches.length === 2) pinch = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); });
+canvas.addEventListener('touchmove', e => {
+  if (e.touches.length !== 2 || !pinch) return;
+  const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+  userZoom = clamp(userZoom * pinch / d, 0.3, 1.6); pinch = d; auto = false;
+});
+canvas.addEventListener('touchend', () => pinch = null);
+canvas.addEventListener('dblclick', replay);
+addEventListener('keydown', e => { if (e.key === 'a' || e.key === 'A') auto = !auto; if (e.key === 'r' || e.key === 'R') replay(); });
+function replay() { T0 = performance.now(); auto = true; userYaw = userPitch = 0; userZoom = 1; msg.style.opacity = 0; }
+
+const msg = document.getElementById('msg'), hint = document.getElementById('hint');
+if (TO) msg.textContent = 'for ' + TO + ' \u2661';
+setTimeout(() => hint.style.opacity = 0, 6000);
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- render loop ---------- */
+gl.enable(gl.DEPTH_TEST);
+gl.clearColor(0, 0, 0, 1);
+const FOV = 45 * DEG;
+function frameLoop(now) {
+  const t = (now - T0) / 1000;
+  const asp = canvas.width / canvas.height;
+  const fit = Math.max(1, 0.72 / asp);               // keep the bouquet in frame on narrow screens
+
+  // cinematic: slow sway, then a zoom into the blooms and back out
+  let k = 0;
+  if (auto) {
+    cam.yaw = 0.45 * Math.sin(t * 0.18);
+    if (t > 8) { const ph = (t - 8) % 28; k = smooth(0, 5, ph) * (1 - smooth(12, 17, ph)); }
+  }
+  const dist  = (7.4 * fit - (7.4 * fit - 3.2) * k) * userZoom;
+  const pitch = cam.pitch + 0.32 * k + userPitch;
+  const yaw   = cam.yaw + userYaw;
+  const ty    = cam.ty + 1.25 * k;
+  const eye = [Math.sin(yaw) * Math.cos(pitch) * dist, ty + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist];
+  const VP = mul(perspective(FOV, asp, 0.05, 60), lookAt(eye, [0, ty, 0], [0, 1, 0]));
+
+  if (TO && t > 7) msg.style.opacity = 1;
+
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(U.uVP, false, VP);
+  gl.uniform1f(U.uT, t);
+  gl.uniform1f(U.uH, canvas.height);
+  gl.uniform1f(U.uSize, SP * 1.5 / (2 * Math.tan(FOV / 2)));
+
+  gl.uniform1f(U.uBfly, 0); gl.uniformMatrix4fv(U.uModel, false, IDENT);
+  drawMesh(bouquet);
+
+  gl.uniform1f(U.uBfly, 1); gl.uniformMatrix4fv(U.uModel, false, bflyModel(t));
+  gl.uniform1f(U.uFlap, 0.15 + 0.8 * (0.5 + 0.5 * Math.sin(t * 13)));
+  drawMesh(bfly);
+
+  requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+</script>
+</body>
+</html>
